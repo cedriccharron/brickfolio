@@ -159,10 +159,17 @@ export function trends(prices, setNo, condition, now = today()) {
 }
 
 // Ligne complète pour le tableau de bord : achat, situation, tendances passées.
-// Statut commercial d'après Brickset : « retired » (date de retrait passée), « retiring » (retrait annoncé), « available », ou null si inconnu.
+// Statut commercial d'après Brickset : « retired » (date de retrait passée), « retiring » (retrait dans les 6 mois),
+// « available », ou null si inconnu. Une date de retrait lointaine (ex. 31/12/2028 pour un set qui vient de sortir)
+// n'est qu'une prévision de Brickset : le set reste « en vente ».
+export const RETIRING_DAYS = 183;
 export function setStatus(set, now = today()) {
   if (!set) return null;
-  if (set.exitDate) return set.exitDate <= now ? "retired" : "retiring";
+  if (set.exitDate) {
+    if (set.exitDate <= now) return "retired";
+    if (daysBetween(now, set.exitDate) <= RETIRING_DAYS) return "retiring";
+    return "available";
+  }
   return set.launchDate || set.rrp != null ? "available" : null;
 }
 
@@ -361,7 +368,7 @@ const SMALL_CAP = [[60, 45], [100, 65]]; // prix LEGO sous 60 € : note plafonn
 const ADULT_THEMES = /^(Icons|Creator Expert|Architecture|Art|Botanical Collection|Botanicals|Ideas)$/i;
 const clamp01 = (x) => Math.max(0, Math.min(1, x));
 const lin = (x, a, b) => clamp01((x - a) / (b - a)); // 0 en a, 1 en b (a > b possible : décroissant)
-const pctTxt = (x) => `${x >= 0 ? "+" : "−"}${Math.abs(Math.round(x * 100))} %`;
+const pctTxt = (x) => { const r = Math.round(x * 100); return `${r >= 0 ? "+" : "−"}${Math.abs(r)} %`; };
 const eur = (x) => `${Math.round(x)} €`;
 
 // c : fiche du catalogue (champs de bf_catalog en camelCase). Renvoie { score, provisional, parts, market, premium, daysLeft }.
@@ -430,12 +437,12 @@ export function rankCandidates(catalog, { now = today(), days = 91, owned = new 
 export function parseAdvice(text) {
   const t = String(text || "").trim();
   const pick = (re) => t.match(re)?.[1]?.trim() || null;
-  const v = pick(/VERDICT\s*:\s*\**\s*(Acheter|À surveiller|A surveiller|Passer)/i);
+  const v = pick(/VERDICT\s*:\s*\**\s*(Acheter|À surveiller|A surveiller|Passer|Vendre|Attendre|Garder)/i);
   const score = Number(pick(/NOTE\s*:\s*\**\s*(\d{1,3})/i));
   const max = Number(String(pick(/PRIX MAX\s*:\s*\**\s*([\d\s.,]+)/i) || "").replace(/\s/g, "").replace(",", "."));
   const summary = pick(/R[ÉE]SUM[ÉE]\s*:\s*\**\s*(.+)/i);
   const body = t.replace(/^\**\s*(VERDICT|NOTE|PRIX MAX|R[ÉE]SUM[ÉE])\s*:.*$/gim, "").trim();
-  const verdict = v ? ({ acheter: "Acheter", passer: "Passer" }[v.toLowerCase()] || "À surveiller") : null;
+  const verdict = v ? ({ acheter: "Acheter", passer: "Passer", vendre: "Vendre", attendre: "Attendre", garder: "Garder" }[v.toLowerCase()] || "À surveiller") : null;
   return {
     verdict,
     score: Number.isFinite(score) && score >= 0 && score <= 100 && pick(/NOTE\s*:\s*\**\s*(\d{1,3})/i) != null ? score : null,
@@ -465,4 +472,124 @@ export function advicePrompt(c, now = today()) {
     `évolution de sets comparables après leur retrait, actualité de la licence. Sois factuel et prudent, sans promesse de rendement.\n\n` +
     `Commence ta réponse EXACTEMENT par ces 4 lignes :\nVERDICT: Acheter | À surveiller | Passer\nNOTE: <0 à 100>\nPRIX MAX: <prix d'achat maximum conseillé par boîte en euros, nombre seul>\nRÉSUMÉ: <une phrase>\n` +
     `Puis l'analyse en 150 à 250 mots avec des listes « - » : Points forts, Risques, Prix d'achat et horizon de revente.`;
+}
+
+// ---------- Opportunités de vente (v0.15) : mes boîtes détenues, faut-il vendre maintenant ? ----------
+// Même principe que l'achat : faits du jour, critères de 0 à 1 × poids, critère inconnu = moitié.
+export const SELL_CRITERIA = [
+  { key: "gain", label: "Plus-value réalisable", max: 20 },
+  { key: "trend", label: "Tendance des prix", max: 15 },
+  { key: "retired", label: "Temps depuis le retrait", max: 15 },
+  { key: "cagr", label: "Rendement annualisé", max: 15 },
+  { key: "premium", label: "Prime sur le prix LEGO", max: 10 },
+  { key: "liquidity", label: "Facilité de vente", max: 10 },
+  { key: "competition", label: "Concurrence des vendeurs", max: 10 },
+  { key: "boxes", label: "Plusieurs boîtes", max: 5 },
+];
+export const SELL_LEVELS = [[70, "À vendre"], [45, "À surveiller"], [0, "Garder"]];
+export const sellVerdict = (score) => SELL_LEVELS.find(([min]) => score >= min)[1];
+
+// Nombre d'annonces il y a environ 3 mois (relevé de 2 à 6 mois avant le dernier), pour voir si la concurrence grossit.
+function stockThen(rows, last) {
+  const from = addDays(last.on, -182), to = addDays(last.on, -60);
+  const old = rows.filter((r) => !r.manual && r.qtyStock != null && r.on >= from && r.on <= to);
+  if (!old.length) return null;
+  const target = addDays(last.on, -91);
+  return old.reduce((a, b) => (Math.abs(daysBetween(a.on, target)) <= Math.abs(daysBetween(b.on, target)) ? a : b));
+}
+
+// g : { setNo, condition, purchases (achats non vendus du même set et état) } ; sets : fiches (rrp, exitDate…).
+export function sellScore(g, prices, set = null, now = today()) {
+  const qty = g.purchases.reduce((s, p) => s + (Number(p.qty) || 0), 0);
+  const costTotal = g.purchases.reduce((s, p) => s + cost(p), 0);
+  const rows = pricesFor(prices, g.setNo, g.condition);
+  const row = latestPrice(prices, g.setNo, g.condition);
+  const unit = unitValue(row);
+  const value = unit == null ? null : unit * qty;
+  const gain = value == null ? null : value - costTotal;
+  const pct = gain == null || !costTotal ? null : gain / costTotal;
+  // Date moyenne d'achat, pondérée par le coût (plusieurs achats du même set)
+  const avgDays = costTotal ? g.purchases.reduce((s, p) => s + cost(p) * daysBetween(p.date, now), 0) / costTotal : 0;
+  const since = addDays(now, -Math.round(avgDays));
+  const cagr = annualized(costTotal, value, since, now);
+  const t = trends(prices, g.setNo, g.condition, now);
+  const status = setStatus(set, now);
+  const rrp = set?.rrp > 0 ? Number(set.rrp) : null;
+  const v = {}, d = {};
+  // 1. Plus-value : 0 % → 0, +100 % → maximum
+  if (pct != null) { v.gain = lin(pct, 0, 1); d.gain = `${pctTxt(pct)} (${gain >= 0 ? "+" : "−"}${eur(Math.abs(gain))} sur ${eur(costTotal)})`; }
+  // 2. Tendance : un prix qui plafonne ou baisse pousse à vendre ; une forte hausse en cours, à attendre
+  if (t.m3) { v.trend = lin(t.m3.pct, 0.08, -0.05); d.trend = `${pctTxt(t.m3.pct)} sur 3 mois${t.y1 ? ` · ${pctTxt(t.y1.pct)} sur 1 an` : ""}`; }
+  else if (t.y1) { v.trend = lin(t.y1.pct, 0.3, 0); d.trend = `${pctTxt(t.y1.pct)} sur 1 an`; }
+  // 3. Retrait : la hausse d'après-retrait se fait surtout les 2 premières années
+  if (status === "retired") {
+    const m = daysBetween(set.exitDate, now) / 30.4;
+    v.retired = m < 6 ? 0.1 : m < 24 ? 0.1 + ((m - 6) / 18) * 0.7 : m <= 48 ? 1 : 0.8;
+    d.retired = `retiré depuis ${m < 12 ? `${Math.round(m)} mois` : `${(m / 12).toFixed(1).replace(".", ",")} ans`}`;
+  } else if (status === "retiring") { v.retired = 0; d.retired = `retrait le ${set.exitDate} : hausse à venir`; }
+  else if (status === "available") { v.retired = 0; d.retired = "encore en vente chez LEGO"; }
+  // 4. Rendement annualisé : 20 %/an ou plus → garder ; 5 %/an ou moins → l'argent rapporterait plus ailleurs
+  if (cagr != null) { v.cagr = lin(cagr, 0.2, 0.05); d.cagr = `${pctTxt(cagr)} par an`; }
+  else if (value != null) { v.cagr = 0; d.cagr = "détenu depuis moins de 6 mois"; }
+  // 5. Prime sur le prix LEGO : 0 % → 0, +100 % → maximum
+  if (rrp && unit != null) { const pr = unit / rrp - 1; v.premium = lin(pr, 0, 1); d.premium = `${eur(unit)} pour ${eur(rrp)} chez LEGO (${pctTxt(pr)})`; }
+  // 6. Facilité de vente : ventes BrickLink sur 6 mois (40 ou plus = maximum)
+  if (row?.qtySold != null) { v.liquidity = lin(row.qtySold, 2, 40); d.liquidity = `${row.qtySold} ventes en 6 mois`; }
+  // 7. Concurrence : annonces en hausse sur 3 mois (+50 % = maximum) ; à défaut, annonces par vente
+  const lastStock = [...rows].reverse().find((r) => !r.manual && r.qtyStock != null);
+  const then = lastStock && stockThen(rows, lastStock);
+  if (then && then.qtyStock > 0) { const r = lastStock.qtyStock / then.qtyStock; v.competition = lin(r, 0.9, 1.5); d.competition = `${then.qtyStock} → ${lastStock.qtyStock} annonces en 3 mois`; }
+  else if (lastStock && lastStock.qtySold != null) { const r = lastStock.qtyStock / Math.max(1, lastStock.qtySold); v.competition = lin(r, 0.3, 1.5); d.competition = `${lastStock.qtyStock} annonces pour ${lastStock.qtySold} ventes`; }
+  // 8. Plusieurs boîtes : en vendre une sécurise le gain
+  v.boxes = qty >= 2 ? 1 : 0; d.boxes = `${qty} boîte${qty > 1 ? "s" : ""}`;
+
+  const parts = SELL_CRITERIA.map((k) => ({ ...k, value: v[k.key] ?? null, points: v[k.key] == null ? null : Math.round(v[k.key] * k.max * 10) / 10, detail: d[k.key] || "inconnu" }));
+  let score = Math.round(parts.reduce((a, p) => a + (p.points ?? p.max / 2), 0));
+  // Règles : encore en vente chez LEGO (et pas en perte) → « Garder » ; en perte sans baisse en cours → pas « À vendre »
+  let rule = null;
+  const falling = (t.m3?.pct ?? 0) <= -0.05;
+  if ((status === "available" || status === "retiring") && !(pct < 0) && score > 44) {
+    score = 44; rule = status === "retiring" ? "Encore en vente chez LEGO, retrait à venir : le garder" : "Encore en vente chez LEGO : le garder";
+  }
+  else if (pct < 0 && !falling && score > 69) { score = 69; rule = "En perte sans baisse en cours : pas de vente forcée"; }
+  return {
+    setNo: g.setNo, condition: g.condition, purchases: g.purchases, qty, cost: costTotal, unit, value, gain, pct, cagr, trends: t,
+    status, set, score, verdict: sellVerdict(score), provisional: parts.some((p) => p.points == null), parts, rule, priceOn: row?.on || null,
+  };
+}
+
+// Boîtes détenues regroupées par set et état, classées de la plus « à vendre » à la moins.
+export function rankSales(purchases, prices, sets = {}, now = today()) {
+  const groups = new Map();
+  for (const p of purchases) {
+    if (isSold(p)) continue;
+    const k = `${p.setNo}|${p.condition}`;
+    if (!groups.has(k)) groups.set(k, { setNo: p.setNo, condition: p.condition, purchases: [] });
+    groups.get(k).purchases.push(p);
+  }
+  return [...groups.values()]
+    .map((g) => sellScore(g, prices, sets[g.setNo] || null, now))
+    .sort((a, b) => b.score - a.score || (b.gain ?? -Infinity) - (a.gain ?? -Infinity));
+}
+
+// Question à Claude pour une vente (même format imposé, verdict Vendre / Attendre / Garder ; PRIX = prix de vente visé).
+export function sellPrompt(s, name = "", now = today()) {
+  const f = (k, v) => (v == null || v === "" ? null : `- ${k} : ${v}`);
+  const set = s.set || {};
+  const facts = [
+    f("Gamme", [set.theme, set.subtheme].filter(Boolean).join(" · ")), f("Pièces", set.pieces), f("Minifigs", set.minifigs),
+    f("Prix LEGO d'origine", set.rrp && `${set.rrp} €`), f("Sortie", set.launchDate), f("Retrait (Brickset)", set.exitDate),
+    f("Mes boîtes", `${s.qty} (${s.condition === "U" ? "occasion" : "neuves scellées"})`), f("Mon coût total (frais compris)", `${Math.round(s.cost)} €`),
+    f("Valeur BrickLink par boîte (moyenne vendue 6 mois, Europe)", s.unit != null ? `${Math.round(s.unit)} €` : null),
+    f("Tendance 3 mois / 1 an", s.trends.m3 || s.trends.y1 ? `${s.trends.m3 ? pctTxt(s.trends.m3.pct) : "?"} / ${s.trends.y1 ? pctTxt(s.trends.y1.pct) : "?"}` : null),
+    f("Rendement annualisé", s.cagr != null ? pctTxt(s.cagr) : null),
+    f("Note de vente de mon application", `${s.score}/100 (${s.verdict})`),
+  ].filter(Boolean);
+  return `Je suis un particulier en Belgique qui investit dans des sets LEGO (revente surtout sur BrickLink). ` +
+    `Est-ce le bon moment pour vendre mon set LEGO ${s.setNo.replace(/-1$/, "")} « ${name || set.name || s.setNo} » ? Nous sommes le ${now}.\n\n` +
+    `Données de mon application :\n${facts.join("\n")}\n\n` +
+    `Vérifie sur le web ce qui compte : remake ou réédition annoncée, évolution récente des prix sur BrickLink, eBay et Vinted en Europe, nombre d'annonces, ` +
+    `actualité de la licence, saisonnalité (fêtes). Sois factuel et prudent, sans promesse.\n\n` +
+    `Commence ta réponse EXACTEMENT par ces 4 lignes :\nVERDICT: Vendre | Attendre | Garder\nNOTE: <0 à 100, 100 = vendre maintenant>\nPRIX MAX: <prix de vente visé par boîte en euros, nombre seul>\nRÉSUMÉ: <une phrase>\n` +
+    `Puis l'analyse en 150 à 250 mots avec des listes « - » : Pour vendre maintenant, Pour attendre, Prix et canal de vente conseillés.`;
 }

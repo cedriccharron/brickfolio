@@ -7,10 +7,10 @@ import { esc, uuid, fmtEur, fmtSigned, fmtPct, tone, fmtDate, todayIso, parseAmo
 import {
   CONDITIONS, normalizeSetNo, isSold, position, positionHistory, portfolioHistory,
   pricesFor, unitValue, valueSource, SORTS, toCSV, analyze, stats, filterRows, sortRows, trends, splitSale, cost,
-  setStatus, vsRetail, refreshSummary, rankCandidates, CRITERIA, parseAdvice, advicePrompt,
+  setStatus, vsRetail, refreshSummary, rankCandidates, CRITERIA, parseAdvice, advicePrompt, rankSales, sellPrompt,
 } from "./invest.js";
 
-const VERSION = "0.14.1";
+const VERSION = "0.15.0";
 // Factures acceptées : PDF ou photo, 10 Mo au plus.
 const INVOICE_TYPES = ["application/pdf", "image/jpeg", "image/png", "image/webp", "image/heic", "image/heif"];
 const INVOICE_MAX = 10 * 1024 * 1024;
@@ -239,17 +239,20 @@ function viewPortfolio() {
 }
 
 // ---------- Opportunités (v0.10) : sets du catalogue dont le retrait approche ---------------
-const verdictCls = (v) => (/acheter/i.test(v) ? "buy" : /passer/i.test(v) ? "pass" : "watch");
-function adviceBlock(c) {
-  const a = S.opps.advice?.[c.setNo];
-  const ask = `<a class="btn ${a ? "ghost" : "primary"} small" href="${esc(claudeUrl(advicePrompt(c, todayIso())))}" target="_blank" rel="noopener" data-action="opp-claude-copy" data-v="${esc(c.setNo)}">✦ ${a ? "Redemander" : "Demander"} à Claude ↗</a>`;
-  const paste = `<button class="btn ghost small" data-action="opp-claude-paste" data-v="${esc(c.setNo)}">Coller la réponse</button>`;
+const verdictCls = (v) => (/acheter|vendre/i.test(v) ? "buy" : /passer|garder/i.test(v) ? "pass" : "watch");
+// kind : « buy » (opportunité d'achat, c = candidat du catalogue) ou « sell » (c = boîtes détenues, de rankSales).
+const adviceOf = (no, kind) => (kind === "sell" ? S.opps.sellAdvice : S.opps.advice)?.[no];
+const promptOf = (c, kind) => (kind === "sell" ? sellPrompt(c, nameOf(c.setNo), todayIso()) : advicePrompt(c, todayIso()));
+function adviceBlock(c, kind = "buy") {
+  const a = adviceOf(c.setNo, kind);
+  const ask = `<a class="btn ${a ? "ghost" : "primary"} small" href="${esc(claudeUrl(promptOf(c, kind)))}" target="_blank" rel="noopener" data-action="opp-claude-copy" data-v="${esc(c.setNo)}" data-k="${kind}">✦ ${a ? "Redemander" : "Demander"} à Claude ↗</a>`;
+  const paste = `<button class="btn ghost small" data-action="opp-claude-paste" data-v="${esc(c.setNo)}" data-k="${kind}">Coller la réponse</button>`;
   if (!a) return `<div class="advice empty"><div class="opp-actions">${ask}${paste}</div><p class="muted tiny">Ouvre Claude (ton abonnement) avec la question toute prête et les chiffres du set. Colle ensuite sa réponse ici pour la garder.</p></div>`;
   return `<div class="advice">
     <div class="advice-head">
       <span class="advice-verdict ${verdictCls(a.verdict || "")}">${esc(a.verdict || "Avis")}</span>
       ${a.score != null ? `<span class="advice-score">${a.score}<small>/100</small></span>` : ""}
-      ${a.maxPrice ? `<span class="advice-max">prix max ${fmtEur(a.maxPrice)}</span>` : ""}
+      ${a.maxPrice ? `<span class="advice-max">${kind === "sell" ? "prix visé" : "prix max"} ${fmtEur(a.maxPrice)}</span>` : ""}
     </div>
     ${a.summary ? `<p class="advice-sum">${esc(a.summary)}</p>` : ""}
     <details><summary>Lire l'analyse</summary><div class="advice-body">${adviceHtml(a.body)}</div>
@@ -277,23 +280,24 @@ async function loadOpps() {
 
 // Avis de Claude (v0.12) : question ouverte dans claude.ai (abonnement), réponse collée dans l'app et gardée en base.
 const claudeUrl = (prompt) => `https://claude.ai/new?q=${encodeURIComponent(prompt)}`;
-function oppById(no) {
+function oppById(no, kind = "buy") {
+  if (kind === "sell") return rankSales(S.data.purchases, S.data.prices, S.data.sets, todayIso()).find((x) => x.setNo === no);
   const owned = new Set(S.data.purchases.filter((p) => !isSold(p)).map((p) => p.setNo));
   return rankCandidates(S.opps.catalog, { now: todayIso(), owned }).find((x) => x.setNo === no);
 }
-async function copyPrompt(no) {
-  const c = oppById(no);
+async function copyPrompt(no, kind) {
+  const c = oppById(no, kind);
   if (!c) return;
-  try { await navigator.clipboard.writeText(advicePrompt(c, todayIso())); toast("Question copiée : si Claude s'ouvre sans elle, colle-la"); }
+  try { await navigator.clipboard.writeText(promptOf(c, kind)); toast("Question copiée : si Claude s'ouvre sans elle, colle-la"); }
   catch { /* presse-papiers refusé : le lien suffit */ }
 }
-function pasteAdviceDialog(no) {
-  const c = oppById(no);
+function pasteAdviceDialog(no, kind = "buy") {
+  const c = oppById(no, kind);
   const dlg = $("#dialog");
   if (dlg.open) dlg.close();
   dlg.innerHTML = `<form method="dialog" class="dlg">
     <h2>Avis de Claude</h2>
-    <p class="muted small">${esc(c?.name || no)} · colle ici toute la réponse de Claude (elle commence par VERDICT, NOTE, PRIX MAX, RÉSUMÉ).</p>
+    <p class="muted small">${esc(c?.name || nameOf(no))} · colle ici toute la réponse de Claude (elle commence par VERDICT, NOTE, PRIX MAX, RÉSUMÉ).</p>
     <textarea name="advice" rows="10" class="advice-input" placeholder="VERDICT: …"></textarea>
     <div class="dlg-actions"><button value="cancel" class="btn ghost">Annuler</button><button value="ok" class="btn primary">Enregistrer</button></div>
   </form>`;
@@ -302,8 +306,9 @@ function pasteAdviceDialog(no) {
     const text = dlg.querySelector("textarea").value.trim();
     if (!text) return;
     try {
-      const a = await S.store.saveAdvice(no, parseAdvice(text));
-      S.opps.advice = { ...(S.opps.advice || {}), [no]: a };
+      const a = await S.store.saveAdvice(no, parseAdvice(text), kind);
+      const box = kind === "sell" ? "sellAdvice" : "advice";
+      S.opps[box] = { ...(S.opps[box] || {}), [no]: a };
       toast(a.verdict ? `Avis enregistré : ${a.verdict}` : "Avis enregistré (verdict non reconnu)");
       render();
     } catch (err) { toast(err.message, "error"); }
@@ -354,6 +359,7 @@ function viewOpps() {
     return `${top("Opportunités", { sub: "Sets retirés dans les 3 mois", actions: busyBtn })}
       ${S.oppsError ? `<div class="empty"><p>${esc(S.oppsError)}</p><button class="btn primary" data-action="opp-scan">Réessayer</button></div>` : `<div class="loading">Chargement…</div>`}`;
   }
+  if (oppMode() === "sell") return viewSell(busyBtn);
   const owned = new Set(S.data.purchases.filter((p) => !isSold(p)).map((p) => p.setNo));
   const watched = new Set(S.opps.watched);
   // Prix BrickLink déjà relevés pour mes propres sets (neuf) : utilisés si le catalogue n'a pas encore le sien, ou un plus ancien.
@@ -413,6 +419,7 @@ function viewOpps() {
   };
 
   return `${top("Opportunités", { sub, actions: busyBtn })}
+    ${modeSwitch()}
     <section class="hero opp-hero">
       <span class="kicker">Retrait dans les 3 mois</span>
       <p class="opp-intro">Les sets qui vont quitter les rayons, classés par potentiel. Touche un set pour voir le détail de sa note.</p>
@@ -441,6 +448,89 @@ function viewOpps() {
         <li><b>Petits sets plafonnés</b> : sous 60 € de prix LEGO, la note ne dépasse pas 45 ; sous 100 €, pas 65.</li>
       </ul>
       <p>Note « provisoire » : il manque des données (souvent le prix BrickLink, relevé au fil des jours) ; chaque critère inconnu compte pour moitié de ses points. Le catalogue est parcouru chaque semaine, les prix BrickLink chaque jour par lots. Les promos en boutique ne sont pas prises en compte.</p>
+    </details>`;
+}
+
+// ---------- Opportunités de vente (v0.15) : mes boîtes détenues, faut-il vendre maintenant ? ----------
+function oppMode() {
+  if (!S.oppMode) { try { S.oppMode = localStorage.getItem("brickfolio-opp-mode") || "buy"; } catch { S.oppMode = "buy"; } }
+  return S.oppMode;
+}
+const modeSwitch = () => `<div class="opp-mode" role="tablist">${[["buy", "Acheter"], ["sell", "Vendre"]].map(([k, l]) =>
+  `<button role="tab" aria-selected="${oppMode() === k}" class="${oppMode() === k ? "on" : ""}" data-action="opp-mode" data-v="${k}">${l}</button>`).join("")}</div>`;
+const sellCls = (v) => (v === "À vendre" ? "hi" : v === "À surveiller" ? "mid" : "lo");
+
+function viewSell(busyBtn) {
+  const all = rankSales(S.data.purchases, S.data.prices, S.data.sets, todayIso());
+  const counts = { all: all.length };
+  for (const [, v] of [[0, "À vendre"], [0, "À surveiller"], [0, "Garder"]]) counts[v] = all.filter((x) => x.verdict === v).length;
+  const f = S.sellFilter || "all";
+  let list = f === "all" ? all : all.filter((x) => x.verdict === f);
+  const norm = (t) => String(t || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+  const words = norm(S.oppQ).split(/\s+/).filter(Boolean);
+  if (words.length) list = list.filter((x) => { const st = setOf(x.setNo) || {}; const hay = norm(`${x.setNo} ${nameOf(x.setNo)} ${x.purchases.map((p) => p.name || "").join(" ")} ${st.theme || ""} ${st.subtheme || ""}`); return words.every((w) => hay.includes(w)); });
+  const statusTxt = (x) => x.status === "retired" ? `Retiré le ${fmtDate(x.set.exitDate)}` : x.status === "retiring" ? `Retrait le ${fmtDate(x.set.exitDate)}` : x.status === "available" ? "Encore en vente chez LEGO" : "Statut LEGO inconnu";
+
+  const card = (x, i) => {
+    const open = S.oppOpen === x.setNo;
+    const name = pName(x.purchases[0]);
+    const a = S.opps.sellAdvice?.[x.setNo];
+    const held = [...x.purchases].sort((p, q) => p.date.localeCompare(q.date));
+    return `<li class="opp-card ${open ? "open" : ""}">
+      <button class="opp" data-action="opp-open" data-v="${esc(x.setNo)}" aria-expanded="${open}">
+        <span class="opp-rank">${i + 1}</span>
+        <span class="opp-img" style="--tint:${tint(x.setNo)}">${thumb(x.setNo, "fill")}</span>
+        <span class="grow">
+          <strong class="opp-name">${esc(name)}</strong>
+          <span class="opp-meta">${esc([x.setNo, `${x.qty} boîte${x.qty > 1 ? "s" : ""}${x.condition === "U" ? " (occasion)" : ""}`].join(" · "))}</span>
+          <span class="opp-when">${esc(statusTxt(x))}</span>
+          <span class="opp-line">Coût ${fmtEur(x.cost)}${x.value != null ? ` → vaut ${fmtEur(x.value)} <b class="${tone(x.gain)}">${fmtSigned(x.gain)}</b>` : ` · <em>prix BrickLink à venir</em>`}</span>
+          <span class="opp-flags"><span class="tag verdict ${sellCls(x.verdict)}">${esc(x.verdict)}</span>${a?.verdict ? `<span class="tag claude ${verdictCls(a.verdict)}">Claude : ${esc(a.verdict)}</span>` : ""}</span>
+        </span>
+        <span class="opp-score ${sellCls(x.verdict)}"><strong>${x.score}</strong><small>${x.provisional ? "provisoire" : "/100"}</small></span>
+      </button>
+      ${open ? `<div class="opp-detail">
+        ${x.unit != null ? `<p class="sell-target">Prix visé : <b>${fmtEur(x.unit)}</b> par boîte (moyenne des ventes BrickLink${x.priceOn ? ` au ${fmtDate(x.priceOn)}` : ""}) · gain brut ${x.qty > 1 ? "si tout est vendu " : ""}<b class="${tone(x.gain)}">${fmtSigned(x.gain)}</b>, avant frais de vente et port.</p>` : ""}
+        <ul class="crit">${x.parts.map((p) => `<li class="${p.points == null ? "unknown" : ""}">
+          <span class="crit-l">${esc(p.label)}<small>${esc(p.detail)}</small></span>
+          <span class="crit-bar"><i style="width:${p.value == null ? 0 : Math.round(p.value * 100)}%"></i></span>
+          <span class="crit-p">${p.points == null ? "—" : String(p.points).replace(".", ",")}<small>/${p.max}</small></span></li>`).join("")}
+          ${x.rule ? `<li class="cap"><span class="crit-l">Règle<small>${esc(x.rule)}</small></span><span></span><span class="crit-p">≤ ${x.score}</span></li>` : ""}</ul>
+        ${adviceBlock(x, "sell")}
+        <div class="opp-actions">
+          ${held.map((p) => `<button class="btn primary small" data-action="sell" data-id="${p.id}">${icon("tag", 16)} Je l'ai vendu${held.length > 1 ? ` (achat du ${fmtDate(p.date)})` : ""}</button>`).join("")}
+          <a class="btn ghost small" href="#/p/${held[0].id}">Voir la fiche</a>
+          <a class="btn ghost small" href="${blUrl(x.setNo)}" target="_blank" rel="noopener">BrickLink ↗</a>
+          <a class="btn ghost small" href="${priceSearchUrl({ setNo: x.setNo, name: nameOf(x.setNo) })}" target="_blank" rel="noopener">${icon("search", 16)} Prix sur Google ↗</a>
+          <a class="btn ghost small" href="${brickwatchUrl({ setNo: x.setNo, name: nameOf(x.setNo) })}" target="_blank" rel="noopener">Brickwatch ↗</a>
+        </div>
+      </div>` : ""}
+    </li>`;
+  };
+
+  return `${top("Opportunités", { sub: `${counts.all} set${counts.all > 1 ? "s" : ""} en stock · ${counts["À vendre"]} à vendre`, actions: busyBtn })}
+    ${modeSwitch()}
+    <section class="hero opp-hero">
+      <span class="kicker">Tes boîtes en stock</span>
+      <p class="opp-intro">Faut-il vendre maintenant ? Classement de tes sets du plus « à vendre » au moins. Touche un set pour voir le détail de sa note.</p>
+    </section>
+    <label class="opp-search">${icon("search", 18)}<input type="search" data-opp-q value="${esc(S.oppQ || "")}" placeholder="N°, nom ou gamme du set" autocomplete="off" enterkeyhint="search"></label>
+    <div class="chips opp-chips">
+      ${[["all", `Tous (${counts.all})`], ["À vendre", `À vendre (${counts["À vendre"]})`], ["À surveiller", `À surveiller (${counts["À surveiller"]})`], ["Garder", `Garder (${counts.Garder})`]].map(([k, l]) => `<button class="chip ${f === k ? "on" : ""}" data-action="sell-filter" data-v="${esc(k)}">${l}</button>`).join("")}
+    </div>
+    ${list.length ? `<ul class="opp-list">${list.map(card).join("")}</ul>`
+      : `<div class="empty"><p>${all.length ? (S.oppQ?.trim() ? `Aucun de tes sets ne correspond à « ${esc(S.oppQ.trim())} ».` : "Aucun set dans cette liste.") : "Aucune boîte en stock."}</p></div>`}
+    <details class="panel opp-help"><summary>Comment la note de vente est calculée</summary>
+      <p>Uniquement des faits mesurés aujourd'hui, pas une prédiction. Plus la note est haute, plus c'est le moment de vendre : <b>70 et plus = à vendre</b>, 45 à 69 = à surveiller, moins de 45 = garder.</p>
+      <ul>
+        <li><b>Plus-value réalisable (20)</b> : gain en % sur ton prix d'achat (+100 % = maximum).</li>
+        <li><b>Tendance des prix (15)</b> : prix qui plafonnent ou baissent sur 3 mois (à défaut 1 an) ; une forte hausse en cours pousse à attendre.</li>
+        <li><b>Temps depuis le retrait (15)</b> : maximum de 2 à 4 ans après le retrait, quand la hausse d'après-retrait est en général passée.</li>
+        <li><b>Rendement annualisé (15)</b> : sous 5 % par an, l'argent rapporterait plus ailleurs ; au-dessus de 20 %, garder.</li>
+        <li><b>Prime sur le prix LEGO (10)</b>, <b>facilité de vente (10)</b> : ventes BrickLink sur 6 mois, <b>concurrence des vendeurs (10)</b> : annonces en hausse sur 3 mois, <b>plusieurs boîtes (5)</b>.</li>
+        <li><b>Règles</b> : un set encore vendu chez LEGO reste « à garder » (sauf s'il est en perte) ; un set en perte n'est « à vendre » que si son prix baisse.</li>
+      </ul>
+      <p>Gain affiché <b>brut</b> : sans commission BrickLink ou eBay ni frais de port. Note « provisoire » : il manque des données (souvent l'historique de prix) ; chaque critère inconnu compte pour moitié.</p>
     </details>`;
 }
 
@@ -651,7 +741,7 @@ function legoPanel(p, set, pos) {
   if (!set || !(set.rrp || set.launchDate || set.exitDate || set.theme)) return "";
   const st = setStatus(set);
   const cmp = vsRetail(p, set, pos.unit);
-  const statusTxt = st === "retired" ? `Retiré depuis le ${fmtDate(set.exitDate)}` : st === "retiring" ? `Retrait prévu le ${fmtDate(set.exitDate)}` : st === "available" ? "Encore en vente" : "—";
+  const statusTxt = st === "retired" ? `Retiré depuis le ${fmtDate(set.exitDate)}` : st === "retiring" ? `Retrait prévu le ${fmtDate(set.exitDate)}` : st === "available" ? (set.exitDate ? `Encore en vente (retrait estimé vers ${fmtDate(set.exitDate)})` : "Encore en vente") : "—";
   return `<section class="panel">
     <div class="panel-head"><h2>Fiche LEGO</h2>${set.bricksetUrl ? `<a class="btn ghost small" href="${esc(set.bricksetUrl)}" target="_blank" rel="noopener">Brickset ↗</a>` : ""}</div>
     <div class="stats lego">
@@ -1069,12 +1159,14 @@ document.addEventListener("click", async (e) => {
   else if (a === "period") { S.f.period = el.dataset.v; saveFilters(); render(); }
   else if (a === "chart-view") { S.f.chart = el.dataset.v; saveFilters(); render(); }
   else if (a === "opp-filter") { S.oppFilter = el.dataset.v; render(); }
+  else if (a === "sell-filter") { S.sellFilter = el.dataset.v; render(); }
   else if (a === "opp-sort") { S.oppSort = el.dataset.v; render(); }
   else if (a === "opp-open") { S.oppOpen = S.oppOpen === el.dataset.v ? null : el.dataset.v; render(); }
   else if (a === "opp-watch") { e.preventDefault(); toggleWatch(el.dataset.v); }
   else if (a === "opp-scan") scanOpps();
-  else if (a === "opp-claude-copy") copyPrompt(el.dataset.v); // le lien s'ouvre normalement
-  else if (a === "opp-claude-paste") pasteAdviceDialog(el.dataset.v);
+  else if (a === "opp-claude-copy") copyPrompt(el.dataset.v, el.dataset.k); // le lien s'ouvre normalement
+  else if (a === "opp-claude-paste") pasteAdviceDialog(el.dataset.v, el.dataset.k);
+  else if (a === "opp-mode") { S.oppMode = el.dataset.v; S.oppOpen = null; try { localStorage.setItem("brickfolio-opp-mode", S.oppMode); } catch {} render(); }
   else if (a === "reverse") { S.f.reverse = !S.f.reverse; saveFilters(); render(); }
   else if (a === "reset-filters") { e.preventDefault(); for (const k of FILTER_KEYS) delete S.f[k]; saveFilters(); render(); }
   else if (a === "refresh") refreshPrices();

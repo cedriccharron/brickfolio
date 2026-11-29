@@ -215,17 +215,18 @@ export function createDemoStore() {
         wantedBy, ownedBy, rating, avgSold, avgStock: avgSold && Math.round(avgSold * 1.08), minStock: avgSold && Math.round(avgSold * 0.93),
         qtySold, qtyStock, priceOn: avgSold ? iso(new Date()) : null, bricksetUrl: `https://brickset.com/sets/${setNo}`, seenAt: new Date().toISOString(),
       }));
-      return { catalog, advice: readJSON(ADVICE, {}), watched: readJSON(WATCH, []), scannedAt: new Date().toISOString() };
+      return { catalog, advice: readJSON(ADVICE, {}), sellAdvice: readJSON(`${ADVICE}-vente`, {}), watched: readJSON(WATCH, []), scannedAt: new Date().toISOString() };
     },
     async setWatched(setNo, on) {
       const w = new Set(readJSON(WATCH, []));
       on ? w.add(setNo) : w.delete(setNo);
       localStorage.setItem(WATCH, JSON.stringify([...w]));
     },
-    async saveAdvice(setNo, a) {
-      const r = { setNo, at: new Date().toISOString(), model: "claude.ai", verdict: a.verdict, score: a.score, maxPrice: a.max_price,
+    async saveAdvice(setNo, a, kind = "buy") {
+      const key = kind === "sell" ? `${ADVICE}-vente` : ADVICE;
+      const r = { setNo, at: new Date().toISOString(), model: kind === "sell" ? "claude.ai · vente" : "claude.ai", verdict: a.verdict, score: a.score, maxPrice: a.max_price,
         summary: a.summary, body: a.body, sources: [], tokens: 0, searches: 0 };
-      const all = readJSON(ADVICE, {}); all[setNo] = r; localStorage.setItem(ADVICE, JSON.stringify(all));
+      const all = readJSON(key, {}); all[setNo] = r; localStorage.setItem(key, JSON.stringify(all));
       return r;
     },
     async scanCatalog() {

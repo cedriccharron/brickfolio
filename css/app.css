@@ -507,3 +507,13 @@ button.link { border: 0; background: none; color: var(--hero); text-decoration: 
 /* v0.14 : recherche dans les opportunités */
 .opp-search { display: flex; align-items: center; gap: 8px; margin: 0 16px 10px; padding: 0 12px; min-height: 46px; background: var(--surface); border: 1px solid var(--line); border-radius: 16px; color: var(--muted); }
 .opp-search input { flex: 1; border: 0; background: transparent; font: inherit; font-size: 16px; color: var(--ink); outline: none; min-height: 44px; padding: 0; }
+
+/* Opportunités : bascule Acheter / Vendre (v0.15) */
+.opp-mode { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; margin: 0 16px 10px; padding: 4px; background: var(--surface-2); border: 1px solid var(--line); border-radius: 14px; }
+.opp-mode button { border: 0; background: transparent; font: 800 14px var(--round); color: var(--muted); padding: 8px; border-radius: 10px; cursor: pointer; min-height: 38px; }
+.opp-mode button.on { background: var(--surface); color: var(--ink); box-shadow: 0 2px 0 var(--line); }
+.tag.verdict.hi { background: #dff5e6; color: #0f6b34; }
+.tag.verdict.mid { background: #fff1c7; color: #6b4e00; }
+.tag.verdict.lo { background: var(--surface-2); color: var(--muted); }
+.sell-target { margin: 0 0 10px; font-size: 13px; color: var(--ink-2); }
+.sell-target .up { color: var(--up); } .sell-target .down { color: var(--down); }

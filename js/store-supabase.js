@@ -145,17 +145,20 @@ export async function createSupabaseStore() {
         sb.from("bf_advice").select("*").order("created_at", { ascending: false }).limit(500),
       ]);
       const catalog = must(cat).map(catalogFromRow);
-      const advice = {}; // dernier avis de Claude par set
-      for (const r of adv.error ? [] : adv.data) if (!advice[r.set_no]) advice[r.set_no] = adviceFromRow(r);
-      return { catalog, advice, watched: must(watch).map((r) => r.set_no),
+      const advice = {}, sellAdvice = {}; // dernier avis de Claude par set : achat, et vente (model « claude.ai · vente »)
+      for (const r of adv.error ? [] : adv.data) {
+        const box = /vente/.test(r.model || "") ? sellAdvice : advice;
+        if (!box[r.set_no]) box[r.set_no] = adviceFromRow(r);
+      }
+      return { catalog, advice, sellAdvice, watched: must(watch).map((r) => r.set_no),
         scannedAt: catalog.reduce((m, c) => (!m || c.seenAt > m ? c.seenAt : m), null) };
     },
     async setWatched(setNo, on) {
       if (on) must(await sb.from("bf_watch").upsert({ set_no: setNo }));
       else must(await sb.from("bf_watch").delete().eq("set_no", setNo));
     },
-    async saveAdvice(setNo, a) {
-      const row = { set_no: setNo, model: "claude.ai", verdict: a.verdict, score: a.score, max_price: a.max_price, summary: a.summary, body: a.body };
+    async saveAdvice(setNo, a, kind = "buy") {
+      const row = { set_no: setNo, model: kind === "sell" ? "claude.ai · vente" : "claude.ai", verdict: a.verdict, score: a.score, max_price: a.max_price, summary: a.summary, body: a.body };
       return adviceFromRow(must(await sb.from("bf_advice").insert(row).select().single()));
     },
     async scanCatalog(force = false) {

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   normalizeSetNo, cost, unitValue, latestPrice, annualized, position, summary, positionHistory, portfolioHistory, toCSV,
   manualRow, valueSource, splitSale, trend, trends, analyze, stats, filterRows, sortRows, setStatus, vsRetail, refreshSummary, candidateScore, rankCandidates, parseAdvice, advicePrompt,
+  sellScore, rankSales, sellPrompt,
 } from "../js/invest.js";
 import {
   pct, oauthHeader, parseGuide, parseItem, decodeEntities, priceGuide, bsGetSet, parseBrickset, mergeSet, needsBrickset,
@@ -314,7 +315,8 @@ await test("statut LEGO, comparaison au prix d'origine, filtre", () => {
   assert.equal(setStatus({ name: "x" }, now), null);
   assert.equal(setStatus({ rrp: 100 }, now), "available");
   assert.equal(setStatus({ exitDate: "2025-12-31" }, now), "retired");
-  assert.equal(setStatus({ exitDate: "2027-06-30" }, now), "retiring");
+  assert.equal(setStatus({ exitDate: "2027-04-30" }, now), "retiring");
+  assert.equal(setStatus({ exitDate: "2028-12-31", launchDate: "2026-04-01" }, now), "available"); // prévision lointaine (fusée Tintin)
   const c = vsRetail(P({ unitPrice: 500 }), { rrp: 625 }, 750);
   assert.equal(Math.round(c.paid * 100), -20);
   assert.equal(Math.round(c.value * 100), 20);
@@ -416,6 +418,34 @@ await test("message de fin de relevé : BrickLink et Brickset", () => {
   assert.equal(refreshSummary({ ok: 2, failed: 0, brickset: 0, bricklink: true, message: "2 relevé(s) sur 2" }).text,
     "✓ BrickLink : 2 prix relevés\n✗ Brickset : clé absente, fiches LEGO non vérifiées");
   assert.equal(refreshSummary({ ok: 3, failed: 0, total: 3, message: "3 relevé(s) simulé(s)" }).text, "✓ BrickLink : 3 prix relevés"); // démo
+});
+
+await test("opportunités de vente : note, règles, classement", () => {
+  const now = "2026-11-27";
+  const set = { rrp: 300, exitDate: "2023-11-01", theme: "Icons" }; // retiré depuis 3 ans
+  // Acheté 300 € en 2021, vaut 700 € : tendance plate, annonces en hausse → à vendre
+  const prices = [R("2026-05-20", 690, null, { qtySold: 30, qtyStock: 20 }), R("2026-08-27", 702, null, { qtySold: 32, qtyStock: 22 }),
+    R("2026-11-25", 700, null, { qtySold: 35, qtyStock: 33 })];
+  const s = sellScore({ setNo: "10294-1", condition: "N", purchases: [P({ unitPrice: 300, date: "2021-01-01", qty: 2 })] }, prices, set, now);
+  assert.equal(s.qty, 2); assert.equal(s.value, 1400); assert.equal(s.gain, 800);
+  assert.equal(s.parts.find((p) => p.key === "retired").value, 1);
+  assert.equal(s.parts.find((p) => p.key === "boxes").value, 1);
+  assert.ok(s.parts.find((p) => p.key === "competition").detail.includes("22 → 33"));
+  assert.equal(s.verdict, "À vendre", `note ${s.score}`);
+  // Encore en vente chez LEGO : plafonné à « Garder »
+  const avail = sellScore({ setNo: "10294-1", condition: "N", purchases: [P({ unitPrice: 300, date: "2021-01-01", qty: 2 })] }, prices, { rrp: 300 }, now);
+  assert.equal(avail.score, 44); assert.equal(avail.verdict, "Garder"); assert.ok(avail.rule);
+  // En perte, prix stables : jamais « À vendre »
+  const loss = sellScore({ setNo: "10294-1", condition: "N", purchases: [P({ unitPrice: 800, date: "2021-01-01", qty: 2 })] }, prices, set, now);
+  assert.ok(loss.score <= 69 && loss.verdict !== "À vendre");
+  // Sans prix : provisoire ; classement, ventes exclues
+  const ranked = rankSales([P({ id: "a", unitPrice: 300, date: "2021-01-01" }), P({ id: "b", setNo: "75192-1", date: "2026-10-01" }),
+    P({ id: "c", setNo: "1-1", soldPrice: 10, soldDate: "2024-01-01" })], prices, { "10294-1": set }, now);
+  assert.deepEqual(ranked.map((r) => r.setNo), ["10294-1", "75192-1"]);
+  assert.ok(ranked[1].provisional);
+  const q = sellPrompt(s, "Titanic", now);
+  assert.ok(q.includes("vendre mon set LEGO 10294 « Titanic »") && q.includes("VERDICT: Vendre | Attendre | Garder"));
+  assert.equal(parseAdvice("VERDICT: Attendre\nNOTE: 40").verdict, "Attendre");
 });
 
 console.log(`\n${n} tests réussis`);

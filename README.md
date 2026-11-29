@@ -48,6 +48,8 @@ Brickfolio partage le projet Supabase de Cap'taine (`zzhzdiuoonhvxndmziju`) : le
 
 **Opportunités** (onglet du même nom) : chaque jour, la tâche `brickfolio-opportunites` (voir `supabase/cron.sql`) appelle l'action `scan` de la fonction. Une fois par semaine, elle parcourt le catalogue Brickset (environ 25 appels) et garde les sets dont le retrait est prévu dans les 4 mois (table `bf_catalog`) ; chaque jour, elle relève par lots leurs prix BrickLink. L'app classe ceux qui se retirent dans les 3 mois avec une note sur 100 (10 critères, détail en touchant un set). Le bouton ↻ de l'onglet lance un passage à la main.
 
+**Opportunités de vente** (bascule « Vendre » du même onglet, v0.15) : tes boîtes en stock classées du plus « à vendre » au moins, avec une note sur 100 (8 critères : plus-value, tendance, temps depuis le retrait, rendement annualisé, prime, facilité de vente, concurrence, plusieurs boîtes) et un verdict À vendre / À surveiller / Garder. Calculé dans l'app avec les prix déjà relevés : aucun appel en plus.
+
 **Avis de Claude** : dans le détail d'une opportunité, « Demander à Claude ↗ » ouvre claude.ai (ton abonnement) avec une question toute prête ; colle ensuite sa réponse avec « Coller la réponse » pour la garder (table `bf_advice`).
 
 **Reste à faire quand BrickLink est en ligne** : *Edge Functions > Secrets*, ajouter `BRICKLINK_CONSUMER_KEY`, `BRICKLINK_CONSUMER_SECRET`, `BRICKLINK_TOKEN`, `BRICKLINK_TOKEN_SECRET` (facultatif : `BRICKLINK_REGION`, par défaut `europe`). Tant qu'ils manquent, la fonction répond « Clés BrickLink absentes ».
