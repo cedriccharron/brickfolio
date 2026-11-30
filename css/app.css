@@ -517,3 +517,7 @@ button.link { border: 0; background: none; color: var(--hero); text-decoration: 
 .tag.verdict.lo { background: var(--surface-2); color: var(--muted); }
 .sell-target { margin: 0 0 10px; font-size: 13px; color: var(--ink-2); }
 .sell-target .up { color: var(--up); } .sell-target .down { color: var(--down); }
+
+/* Carte du portefeuille : prix d'achat et valeur par boîte (v0.15.1) */
+.card-unit { font-size: 11.5px; color: var(--muted); padding: 2px 2px 0; font-variant-numeric: tabular-nums; line-height: 1.3; }
+.card-unit b { color: var(--ink-2); font-weight: 700; }

@@ -10,7 +10,7 @@ import {
   setStatus, vsRetail, refreshSummary, rankCandidates, CRITERIA, parseAdvice, advicePrompt, rankSales, sellPrompt,
 } from "./invest.js";
 
-const VERSION = "0.15.0";
+const VERSION = "0.15.1";
 // Factures acceptées : PDF ou photo, 10 Mo au plus.
 const INVOICE_TYPES = ["application/pdf", "image/jpeg", "image/png", "image/webp", "image/heic", "image/heif"];
 const INVOICE_MAX = 10 * 1024 * 1024;
@@ -588,6 +588,7 @@ function rowHtml(r) {
     <span class="card-img" style="--tint:${tint(p.setNo)}">${thumb(p.setNo, "fill")}${badge}</span>
     <strong class="card-name">${esc(name)}</strong>
     <span class="card-info">${[esc(p.setNo), p.qty > 1 ? `×${p.qty}` : "", p.condition !== "N" ? CONDITIONS[p.condition] : ""].filter(Boolean).join(" · ")}</span>
+    <span class="card-unit" title="Par boîte">Achat <b>${fmtEur(Number(p.unitPrice) || 0)}</b> · ${pos.sold ? "Vendu" : "Vaut"} <b>${pos.sold ? fmtEur(Number(p.soldPrice) / (Number(p.qty) || 1)) : pos.unit != null ? fmtEur(pos.unit) : "—"}</b>${p.qty > 1 ? " /boîte" : ""}</span>
     <span class="card-val"><strong>${main}</strong>${sub}</span>
   </a></li>`;
 }
